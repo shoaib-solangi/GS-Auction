@@ -19,7 +19,8 @@ const style = (t) => STYLE[t] ?? [GREEN, '🏏'];
 let client = null;
 const money = (l) => `${(l / 100).toFixed(2)} Cr`;
 const card = (title, text, color = GREEN) =>
-  new EmbedBuilder().setTitle(title).setDescription(text).setColor(color).setFooter({ text: C.name }).setTimestamp();
+  new EmbedBuilder().setTitle(title).setDescription(text).setColor(color)
+    .setAuthor({ name: C.name, iconURL: client?.user?.displayAvatarURL() }).setTimestamp();
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const players = () => [...PLAYERS, ...(data.players ?? [])];
 const info = (name) => players().find((p) => same(p.name, name)) ?? { name, role: 'Player' };
@@ -66,17 +67,24 @@ const minBid = () => (auction.team ? auction.bid + C.increment(auction.bid) : au
 
 const view = () => {
   const a = auction, p = info(a.player);
-  const embed = card(`🏏 ${a.player}`, `\`${p.role}\`${p.overseas ? ' ✈️ Overseas' : ''}${p.u23 ? ' 🌱 U23' : ''}`, a.paused ? YELLOW : a.team ? style(a.team)[0] : GREEN)
-    .addFields(
-      { name: 'Base Price', value: money(a.base), inline: true },
-      { name: 'Current Bid', value: a.team ? `**${money(a.bid)}**` : '—', inline: true },
-      { name: '👑 Highest Bidder', value: a.team ? `${style(a.team)[1]} ${a.team}` : 'Koi nahi', inline: true },
-      { name: 'Time', value: a.paused ? '⏸️ Paused' : `⏳ <t:${a.ends}:R>` },
-    );
-  if (p.image) embed.setThumbnail(p.image);
-  const button = new ButtonBuilder().setCustomId(`bid:${a.id}`).setStyle(ButtonStyle.Success)
-    .setEmoji('🔨').setLabel(`Bid Now (${money(minBid())})`).setDisabled(a.paused);
-  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(button)] };
+  const tags = [p.role, p.overseas ? '✈️ Overseas' : '🇵🇰 Local', p.u23 && '🌱 U23'].filter(Boolean);
+  const color = a.paused ? YELLOW : a.team ? style(a.team)[0] : GREEN;
+  const embed = card(`🏏  ${a.player.toUpperCase()}`, [
+    tags.map((t) => `\`${t}\``).join('  '),
+    a.team ? `## 💰 ${money(a.bid)}\n👑 ${style(a.team)[1]} **${a.team}**` : `## 💰 ${money(a.base)}\n*Pehli bid ka intezar...*`,
+  ].join('\n'), color).addFields(
+    { name: 'Base Price', value: money(a.base), inline: true },
+    { name: 'Next Bid', value: money(minBid()), inline: true },
+    { name: 'Timer', value: a.paused ? '⏸️ Paused' : `⏳ <t:${a.ends}:R>`, inline: true },
+  );
+  if (p.image) embed.setImage(p.image);
+  const btn = (id, label, emoji, look) => new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(look);
+  const row = new ActionRowBuilder().addComponents(
+    btn(`bid:${a.id}`, `Bid ${money(minBid())}`, '🔨', ButtonStyle.Success).setDisabled(a.paused),
+    btn('mine', 'My Squad', '📋', ButtonStyle.Primary),
+    btn('board', 'Status', '🏆', ButtonStyle.Secondary),
+  );
+  return { embeds: [embed], components: [row] };
 };
 
 const stop = (a) => { clearTimeout(a.timeout); clearTimeout(a.warn); };
@@ -99,7 +107,12 @@ async function finish() {
   let result;
   if (a.team) {
     add(data.teams[a.team], a.player, a.bid);
-    result = card('🔨 SOLD!', `**${a.player}** → **${a.team}** (${money(a.bid)})`, style(a.team)[0]);
+    result = card('🔨  SOLD!', `## ${a.player}\n${style(a.team)[1]} **${a.team}**`, style(a.team)[0]).addFields(
+      { name: 'Final Price', value: `**${money(a.bid)}**`, inline: true },
+      { name: 'Purse Left', value: money(data.teams[a.team].purse), inline: true },
+      { name: 'Squad', value: `${data.teams[a.team].squad.length}/${C.maxSquad}`, inline: true },
+    );
+    if (info(a.player).image) result.setThumbnail(info(a.player).image);
     log(`SOLD: ${a.player} → ${a.team}, ${money(a.bid)}`);
   } else {
     if (!data.unsold.includes(a.player)) data.unsold.push(a.player);
@@ -143,14 +156,12 @@ const commands = [
 const HELP = commands.map((c) => `\`/${c.name}\` ${c.description}${ADMIN.includes(c.name) ? ' (admin)' : ''}`).join('\n');
 const RULES = `• Budget: ${money(C.purse)} har team\n• Squad: max ${C.maxSquad}, overseas max ${C.maxOverseas}\n• Har bid par timer ${C.timer}s\n• Sirf team owner bid laga sakta hai`;
 
-function table() {
-  const rows = C.teams.map((n) => {
+function board() {
+  return card('🏆  AUCTION STATUS', 'Sab teams ka live hisaab').addFields(C.teams.map((n) => {
     const t = data.teams[n];
-    return [n.padEnd(17), money(t.purse).padStart(9), String(t.squad.length).padStart(3),
-      String(t.squad.filter((p) => p.overseas).length).padStart(3),
-      String(t.squad.filter((p) => p.u23).length).padStart(3)].join(' ');
-  });
-  return `\`\`\`\nTeam                 Budget  Sq  OS U23\n${rows.join('\n')}\n\`\`\``;
+    return { name: `${style(n)[1]} ${n}`, inline: true,
+      value: `💰 **${money(t.purse)}**\n👥 ${t.squad.length}/${C.maxSquad} • ✈️ ${t.squad.filter((p) => p.overseas).length} • 🌱 ${t.squad.filter((p) => p.u23).length}` };
+  }));
 }
 
 async function handle(i) {
@@ -158,6 +169,14 @@ async function handle(i) {
   const show = (title, text, color) => i.reply({ embeds: [card(title, text, color)] });
 
   if (i.isButton()) {
+    if (i.customId === 'board') return i.reply({ embeds: [board()], flags: MessageFlags.Ephemeral });
+    if (i.customId === 'mine') {
+      const mine = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
+      if (!mine) return deny('Aap kisi team ke owner nahi ho.');
+      const list = mine[1].squad.map((p, n) => `\`${n + 1}.\` ${p.name} — **${money(p.price)}**`);
+      return i.reply({ flags: MessageFlags.Ephemeral, embeds: [card(`${style(mine[0])[1]} ${mine[0]}`,
+        `💰 Purse: **${money(mine[1].purse)}**\n\n${list.join('\n') || 'Squad khali hai.'}`, style(mine[0])[0])] });
+    }
     if (!auction || i.customId !== `bid:${auction.id}`) return deny('Yeh auction khatam ho chuka hai.');
     if (auction.paused) return deny('Auction paused hai.');
     const entry = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
@@ -189,7 +208,7 @@ async function handle(i) {
     return show('➕ Player Added', `**${player}** • Base ${money(price)}`);
   }
   if (c === 'help') return show('❓ Help', HELP);
-  if (c === 'status') return show('🏆 Auction Status', table());
+  if (c === 'status') return i.reply({ embeds: [board()] });
   if (c === 'history') return show('📜 History', data.history.slice(-15).join('\n') || 'Abhi kuch nahi.');
   if (c === 'squad') {
     const list = data.teams[teamName].squad.map((p, n) => `${n + 1}. ${p.name} — ${money(p.price)}`);
