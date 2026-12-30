@@ -1,0 +1,5 @@
+[
+  { "name": "Babar Azam", "role": "Top Order Batter", "base": 1000, "overseas": false, "u23": false, "image": "" },
+  { "name": "David Warner", "role": "Opener", "base": 800, "overseas": true, "u23": false, "image": "" },
+  { "name": "Rashid Khan", "role": "Bowler", "base": 800, "overseas": true, "u23": false, "image": "" }
+]
