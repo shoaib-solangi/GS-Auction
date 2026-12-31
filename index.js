@@ -45,7 +45,7 @@ const save = () => {
     const { timeout, warn, message, ...rest } = auction;
     active = { ...rest, channelId: message?.channelId, messageId: message?.id };
   }
-  const snapshot = structuredClone({ ...data, active });
+  const snapshot = structuredClone({ ...data, active, autoChannel: auto?.channel?.id ?? null });
   queue = queue.then(() => store.replaceOne({ _id: GUILD_ID }, snapshot, { upsert: true }))
     .catch((e) => console.error('MongoDB save fail:', e));
 };
@@ -80,7 +80,7 @@ const setName = (base) => (base >= 800 ? '💎 Platinum' : base >= 400 ? '🔷 D
 const nextPlayer = () => players().filter((x) => !find(x.name) && !data.unsold.includes(x.name))
   .sort((a, b) => b.base - a.base)[0];
 const create = (id, player, base) => ({ id, player, base, bid: base, team: null, paused: false, feed: [], mode: 'open', bids: {} });
-const stopAuto = () => { clearTimeout(auto?.timer); auto = null; };
+const stopAuto = () => { clearTimeout(auto?.timer); auto = null; save(); };
 
 async function autoNext() {
   if (!auto || auction) return;
@@ -179,7 +179,9 @@ const view = () => {
     m.attachments = [];
   }
   m.components.push(new ActionRowBuilder().addComponents(
+    ...(a.mode === 'open' ? [button(`skip:${a.id}`, `⏭️ Skip (${a.passed?.length ?? 0})`, ButtonStyle.Secondary).setDisabled(a.paused)] : []),
     button('adm:pause', a.paused ? '▶️ Resume' : '⏸️ Pause', ButtonStyle.Secondary),
+    button('adm:skip', '⏩ Skip Player (Admin)', ButtonStyle.Secondary),
     button('adm:hammer', '🔨 Hammer (Admin)', ButtonStyle.Secondary),
   ));
   return m;
@@ -327,6 +329,13 @@ async function handle(i) {
     if (i.customId.startsWith('adm:')) {
       if (!i.memberPermissions.has(PermissionFlagsBits.Administrator)) return deny('Sirf admin.');
       if (!auction) return deny('Yeh auction khatam ho chuka hai.');
+      if (i.customId === 'adm:skip') {
+        // bids cancel, player unsold list mein; auto mode agle player par chala jata hai
+        auction.team = null;
+        auction.bids = {};
+        await i.deferUpdate();
+        return finish();
+      }
       if (i.customId === 'adm:hammer') {
         await i.deferUpdate();
         return finish();
@@ -340,6 +349,23 @@ async function handle(i) {
         auction.paused = true;
         save();
       }
+      return i.update(view());
+    }
+    if (i.customId.startsWith('skip:')) {
+      if (!auction || i.customId !== `skip:${auction.id}` || auction.paused) return deny('Abhi skip nahi ho sakta.');
+      const mine = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
+      if (!mine) return deny('Aap kisi team ke owner nahi ho.');
+      if (auction.team === mine[0]) return deny('Highest bid aap ki hai, skip nahi kar sakte.');
+      auction.passed ??= [];
+      if (auction.passed.includes(mine[0])) return deny('Aap pehle hi skip kar chuke ho.');
+      auction.passed.push(mine[0]);
+      const waiting = Object.entries(data.teams)
+        .filter(([n, t]) => t.owner && n !== auction.team && !auction.passed.includes(n));
+      if (!waiting.length) {
+        await i.deferUpdate();
+        return finish();
+      }
+      save();
       return i.update(view());
     }
     if (i.customId === 'mine') {
@@ -372,6 +398,7 @@ async function handle(i) {
     if (why) return deny(why);
     auction.bid = amount;
     auction.team = name;
+    auction.passed = []; // nayi bid par sab dobara soch sakte hain
     auction.feed = [`${style(name)[1]} ${name} — **${money(amount)}**`, ...auction.feed].slice(0, 4);
     run();
     return i.update(view());
@@ -460,7 +487,9 @@ async function handle(i) {
     if (auction) return deny('Ek auction pehle se chal raha hai.');
     if (c === 'next') {
       const p = nextPlayer();
-      return p ? open(i, p.name, p.base) : deny('List khatam. /auction use karo.');
+      if (!p) return deny('List khatam. /unsoldround ya /addplayer use karo.');
+      auto = { channel: i.channel }; // is ke baad agla player khud aayega
+      return open(i, p.name, p.base);
     }
     return find(player) ? deny('Player pehle hi kisi squad mein hai.') : open(i, info(player).name, price);
   }
@@ -519,6 +548,11 @@ async function main() {
   client.once('clientReady', async () => {
     console.log(`Online: ${client.user.tag}`);
     const saved = data.active;
+    if (data.autoChannel) {
+      const channel = await client.channels.fetch(data.autoChannel).catch(() => null);
+      if (channel) auto = { channel };
+      if (auto && !saved?.messageId) return autoNext().catch(console.error);
+    }
     if (!saved?.messageId || auction) return;
     try {
       const channel = await client.channels.fetch(saved.channelId);
