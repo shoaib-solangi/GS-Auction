@@ -1,6 +1,6 @@
 const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder: Slash, MessageFlags, ChannelType,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, EmbedBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits, EmbedBuilder,
 } = require('discord.js');
 const { MongoClient } = require('mongodb');
 const C = require('./config');
@@ -34,7 +34,12 @@ let store = null;
 let queue = Promise.resolve();
 const save = () => {
   if (!store) return;
-  const snapshot = structuredClone(data);
+  let active = null;
+  if (auction) {
+    const { timeout, warn, message, ...rest } = auction;
+    active = { ...rest, channelId: message?.channelId, messageId: message?.id };
+  }
+  const snapshot = structuredClone({ ...data, active });
   queue = queue.then(() => store.replaceOne({ _id: GUILD_ID }, snapshot, { upsert: true }))
     .catch((e) => console.error('MongoDB save fail:', e));
 };
@@ -63,13 +68,48 @@ const add = (team, player, price) => {
 };
 
 let auction = null;
+let auto = null; // { channel, timer } jab auto mode on ho
+const GAP = 8; // auto mode mein do players ke beech seconds
+const setName = (base) => (base >= 800 ? '💎 Platinum' : base >= 400 ? '🔷 Diamond' : base >= 200 ? '🥇 Gold' : '🥈 Silver');
+const nextPlayer = () => players().filter((x) => !find(x.name) && !data.unsold.includes(x.name))
+  .sort((a, b) => b.base - a.base)[0];
+const create = (id, player, base) => ({ id, player, base, bid: base, team: null, paused: false, feed: [], mode: 'open', bids: {} });
+const stopAuto = () => { clearTimeout(auto?.timer); auto = null; };
+
+async function autoNext() {
+  if (!auto || auction) return;
+  const p = nextPlayer();
+  if (!p) {
+    const { channel } = auto;
+    stopAuto();
+    return channel.send({ embeds: [card('🏁 Round Complete', 'List khatam. Unsold players ke liye `/unsoldround`.'), board()] });
+  }
+  auction = create(String(Date.now()), p.name, p.base);
+  run();
+  const a = auction;
+  a.message = await auto.channel.send(view());
+  save();
+}
 const minBid = () => (auction.team ? auction.bid + C.increment(auction.bid) : auction.base);
 
+const jumpBid = () => minBid() + 2 * C.increment(minBid());
+
+const button = (id, label, look) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(look);
 const view = () => {
   const a = auction, p = info(a.player);
+  if (a.mode !== 'open') {
+    const dutch = a.mode === 'dutch';
+    const embed = card(`${dutch ? '📉 DUTCH' : '🤫 BLIND'} • ${a.player.toUpperCase()}`, dutch
+      ? `## 💰 ${money(a.bid)}\nPrice har 10s girti hai (min ${money(a.floor)}). Pehle **Buy** dabane wale ka player.`
+      : `Base **${money(a.base)}**\nSecret bid lagao. ${a.paused ? '⏸️ Paused' : `Result <t:${a.ends}:R>`}\nBids aayi: **${Object.keys(a.bids).length}**`, a.paused ? YELLOW : GREEN);
+    if (p.image) embed.setImage(p.image);
+    const b = button(`bid:${a.id}`, dutch ? `Buy ${money(a.bid)}` : 'Secret Bid', ButtonStyle.Success).setDisabled(a.paused);
+    return { embeds: [embed], components: [new ActionRowBuilder().addComponents(b)] };
+  }
   const tags = [p.role, p.overseas ? '✈️ Overseas' : '🇵🇰 Local', p.u23 && '🌱 U23'].filter(Boolean);
   const color = a.paused ? YELLOW : a.team ? style(a.team)[0] : GREEN;
   const embed = card(`🏏  ${a.player.toUpperCase()}`, [
+    `**${setName(a.base)} Set**`,
     tags.map((t) => `\`${t}\``).join('  '),
     a.team ? `## 💰 ${money(a.bid)}\n👑 ${style(a.team)[1]} **${a.team}**` : `## 💰 ${money(a.base)}\n*Pehli bid ka intezar...*`,
   ].join('\n'), color).addFields(
@@ -77,10 +117,12 @@ const view = () => {
     { name: 'Next Bid', value: money(minBid()), inline: true },
     { name: 'Timer', value: a.paused ? '⏸️ Paused' : `⏳ <t:${a.ends}:R>`, inline: true },
   );
+  if (a.feed.length) embed.addFields({ name: '📡 Live Bids', value: a.feed.join('\n') });
   if (p.image) embed.setImage(p.image);
   const btn = (id, label, emoji, look) => new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(look);
   const row = new ActionRowBuilder().addComponents(
     btn(`bid:${a.id}`, `Bid ${money(minBid())}`, '🔨', ButtonStyle.Success).setDisabled(a.paused),
+    btn(`jump:${a.id}`, `Jump ${money(jumpBid())}`, '🚀', ButtonStyle.Danger).setDisabled(a.paused),
     btn('mine', 'My Squad', '📋', ButtonStyle.Primary),
     btn('board', 'Status', '🏆', ButtonStyle.Secondary),
   );
@@ -92,6 +134,16 @@ const stop = (a) => { clearTimeout(a.timeout); clearTimeout(a.warn); };
 function run(seconds = C.timer) {
   const a = auction;
   stop(a);
+  save();
+  if (a.mode === 'dutch') {
+    a.timeout = setTimeout(() => {
+      if (a.bid <= a.floor) return finish().catch(console.error);
+      a.bid = Math.max(a.floor, a.bid - a.step);
+      run();
+      a.message?.edit(view()).catch(console.error);
+    }, 10000);
+    return;
+  }
   if (seconds > 10) {
     a.warn = setTimeout(() => a.message?.channel.send(
       `⚠️ **Going once, going twice...** ${a.player}: 10 second baqi!`).catch(console.error), (seconds - 10) * 1000);
@@ -104,6 +156,11 @@ async function finish() {
   const a = auction;
   stop(a);
   auction = null;
+  if (a.mode === 'blind') {
+    const best = Object.entries(a.bids).filter(([n, v]) => !blocked(data.teams[n], a.player, v))
+      .sort((x, y) => y[1] - x[1])[0];
+    if (best) [a.team, a.bid] = best;
+  }
   let result;
   if (a.team) {
     add(data.teams[a.team], a.player, a.bid);
@@ -112,6 +169,7 @@ async function finish() {
       { name: 'Purse Left', value: money(data.teams[a.team].purse), inline: true },
       { name: 'Squad', value: `${data.teams[a.team].squad.length}/${C.maxSquad}`, inline: true },
     );
+    result.setFooter({ text: `Transaction ID: PPA-${a.id.slice(-8)}` });
     if (info(a.player).image) result.setThumbnail(info(a.player).image);
     log(`SOLD: ${a.player} → ${a.team}, ${money(a.bid)}`);
   } else {
@@ -121,26 +179,42 @@ async function finish() {
   }
   await a.message?.edit({ components: [] });
   await a.message?.channel.send({ embeds: [result] });
+  if (auto) auto.timer = setTimeout(() => autoNext().catch(console.error), GAP * 1000);
+}
+
+async function launch(i, extra = {}) {
+  Object.assign(auction, extra);
+  run(auction.mode === 'blind' ? 60 : C.timer);
+  const res = await i.reply({ ...view(), withResponse: true });
+  if (auction?.id === i.id) {
+    auction.message = res.resource.message;
+    save();
+  }
 }
 
 async function open(i, player, base) {
-  auction = { id: i.id, player, base, bid: base, team: null, paused: false };
-  run();
-  const res = await i.reply({ ...view(), withResponse: true });
-  if (auction?.id === i.id) auction.message = res.resource.message;
+  auction = create(i.id, player, base);
+  await launch(i);
 }
 
 const str = (name) => (o) => o.setName(name).setDescription(name).setRequired(true);
 const crore = (o) => o.setName('crore').setDescription('Price (Cr)').setRequired(true).setMinValue(0.1);
 const team = (o) => str('team')(o).addChoices(...C.teams.map((t) => ({ name: t, value: t })));
 const cmd = (name, description) => new Slash().setName(name).setDescription(description);
-const ADMIN = ['addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
+const ADMIN = ['dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
 const commands = [
   cmd('addplayer', 'Naya player list mein daalo').addStringOption(str('player')).addStringOption(str('role'))
     .addNumberOption(crore)
     .addBooleanOption((o) => o.setName('overseas').setDescription('Overseas?'))
     .addBooleanOption((o) => o.setName('u23').setDescription('Under 23?'))
     .addStringOption((o) => o.setName('image').setDescription('Photo ka https link')),
+  cmd('start', 'Auto auction shuru (players khud aayenge)'),
+  cmd('stop', 'Auto auction band (chalta player poora hoga)'),
+  cmd('unsoldround', 'Unsold players dobara list mein'),
+  cmd('dutch', 'Reverse price auction').addStringOption(str('player')).addNumberOption(crore)
+    .addNumberOption((o) => o.setName('min').setDescription('Sab se kam price (Cr)').setRequired(true).setMinValue(0.1)),
+  cmd('blind', 'Secret bid auction').addStringOption(str('player')).addNumberOption(crore),
+  cmd('top', 'Sab se mehnge players'),
   cmd('setup', 'Channels aur rules banao'),
   cmd('setowner', 'Team owner set karo').addStringOption(team).addUserOption(str('user')),
   cmd('next', 'List ka agla player'),
@@ -168,6 +242,19 @@ async function handle(i) {
   const deny = (content) => i.reply({ content, flags: MessageFlags.Ephemeral });
   const show = (title, text, color) => i.reply({ embeds: [card(title, text, color)] });
 
+  if (i.isModalSubmit?.()) {
+    if (!auction || i.customId !== `sealed:${auction.id}` || auction.paused) return deny('Bidding band hai.');
+    const mine = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
+    if (!mine) return deny('Aap kisi team ke owner nahi ho.');
+    const value = Math.round(Number(i.fields.getTextInputValue('crore')) * 100);
+    if (!(value >= auction.base)) return deny(`Kam se kam ${money(auction.base)} likho (sirf number).`);
+    const why = blocked(mine[1], auction.player, value);
+    if (why) return deny(why);
+    auction.bids[mine[0]] = value;
+    save();
+    return deny(`🤫 Aap ki secret bid: ${money(value)}`);
+  }
+
   if (i.isButton()) {
     if (i.customId === 'board') return i.reply({ embeds: [board()], flags: MessageFlags.Ephemeral });
     if (i.customId === 'mine') {
@@ -177,17 +264,30 @@ async function handle(i) {
       return i.reply({ flags: MessageFlags.Ephemeral, embeds: [card(`${style(mine[0])[1]} ${mine[0]}`,
         `💰 Purse: **${money(mine[1].purse)}**\n\n${list.join('\n') || 'Squad khali hai.'}`, style(mine[0])[0])] });
     }
-    if (!auction || i.customId !== `bid:${auction.id}`) return deny('Yeh auction khatam ho chuka hai.');
+    if (!auction || ![`bid:${auction.id}`, `jump:${auction.id}`].includes(i.customId)) return deny('Yeh auction khatam ho chuka hai.');
     if (auction.paused) return deny('Auction paused hai.');
     const entry = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
     if (!entry) return deny('Aap kisi team ke owner nahi ho.');
     const [name, t] = entry;
+    if (auction.mode === 'blind') {
+      const input = new TextInputBuilder().setCustomId('crore').setLabel('Bid (Cr)').setStyle(TextInputStyle.Short);
+      return i.showModal(new ModalBuilder().setCustomId(`sealed:${auction.id}`).setTitle('Secret Bid')
+        .addComponents(new ActionRowBuilder().addComponents(input)));
+    }
+    if (auction.mode === 'dutch') {
+      const why = blocked(t, auction.player, auction.bid);
+      if (why) return deny(why);
+      auction.team = name;
+      await i.deferUpdate();
+      return finish();
+    }
     if (auction.team === name) return deny('Highest bid pehle hi aap ki hai.');
-    const amount = minBid();
+    const amount = i.customId.startsWith('jump:') ? jumpBid() : minBid();
     const why = blocked(t, auction.player, amount);
     if (why) return deny(why);
     auction.bid = amount;
     auction.team = name;
+    auction.feed = [`${style(name)[1]} ${name} — **${money(amount)}**`, ...auction.feed].slice(0, 4);
     run();
     return i.update(view());
   }
@@ -206,6 +306,37 @@ async function handle(i) {
       overseas: !!i.options.getBoolean('overseas'), u23: !!i.options.getBoolean('u23') });
     save();
     return show('➕ Player Added', `**${player}** • Base ${money(price)}`);
+  }
+  if (c === 'start') {
+    if (auto) return deny('Auto auction pehle se on hai.');
+    if (!auction && !nextPlayer()) return deny('List khatam. /addplayer ya /unsoldround use karo.');
+    auto = { channel: i.channel };
+    await show('🔴 LIVE AUCTION', `Auction shuru! Har player ke baad agla ${GAP} second mein.`, RED);
+    return autoNext();
+  }
+  if (c === 'stop') {
+    stopAuto();
+    return show('⏹️ Auto Mode Off', 'Naya player khud nahi aayega.', YELLOW);
+  }
+  if (c === 'unsoldround') {
+    const n = data.unsold.length;
+    data.unsold = [];
+    save();
+    return show('♻️ Unsold Round', `${n} players wapas list mein. \`/start\` chalao.`);
+  }
+  if (c === 'top') {
+    const all = Object.entries(data.teams).flatMap(([n, t]) => t.squad.map((p) => ({ ...p, n })))
+      .sort((a, b) => b.price - a.price).slice(0, 10);
+    return show('🐋 Top Buys', all.map((p, k) => `\`${k + 1}.\` **${p.name}** — ${money(p.price)} ${style(p.n)[1]} ${p.n}`).join('\n') || 'Abhi koi sale nahi.');
+  }
+  if (c === 'dutch' || c === 'blind') {
+    if (auction) return deny('Ek auction pehle se chal raha hai.');
+    if (find(player)) return deny('Player pehle hi kisi squad mein hai.');
+    const floor = Math.round((i.options.getNumber('min') ?? 0) * 100);
+    if (c === 'dutch' && floor >= price) return deny('min, crore se kam hona chahiye.');
+    stopAuto();
+    auction = create(i.id, info(player).name, price);
+    return launch(i, { mode: c, floor, step: Math.ceil((price - floor) / 10) });
   }
   if (c === 'help') return show('❓ Help', HELP);
   if (c === 'status') return i.reply({ embeds: [board()] });
@@ -235,7 +366,7 @@ async function handle(i) {
   if (c === 'next' || c === 'auction') {
     if (auction) return deny('Ek auction pehle se chal raha hai.');
     if (c === 'next') {
-      const p = players().find((x) => !find(x.name) && !data.unsold.includes(x.name));
+      const p = nextPlayer();
       return p ? open(i, p.name, p.base) : deny('List khatam. /auction use karo.');
     }
     return find(player) ? deny('Player pehle hi kisi squad mein hai.') : open(i, info(player).name, price);
@@ -265,6 +396,7 @@ async function handle(i) {
     stop(auction);
     auction.left = Math.max(5, auction.ends - Math.floor(Date.now() / 1000));
     auction.paused = true;
+    save();
     await auction.message?.edit(view());
     return show('⏸️ Auction Paused', 'Admin ne auction rok diya hai.', YELLOW);
   }
@@ -276,8 +408,10 @@ async function handle(i) {
     return show('▶️ Auction Resumed', 'Bidding dobara shuru.');
   }
   const a = auction;
+  stopAuto();
   stop(a);
   auction = null;
+  save();
   await a.message?.edit({ components: [] });
   return show('🚫 Cancelled', `${a.player} ka auction cancel.`, RED);
 }
@@ -289,9 +423,21 @@ async function main() {
   data = (await store.findOne({ _id: GUILD_ID })) ?? fresh();
   if (PORT) require('http').createServer((q, res) => res.end('OK')).listen(PORT);
   client = new Client({ intents: [GatewayIntentBits.Guilds] });
-  client.once('clientReady', () => console.log(`Online: ${client.user.tag}`));
+  client.once('clientReady', async () => {
+    console.log(`Online: ${client.user.tag}`);
+    const saved = data.active;
+    if (!saved?.messageId || auction) return;
+    try {
+      const channel = await client.channels.fetch(saved.channelId);
+      const message = await channel.messages.fetch(saved.messageId);
+      auction = { ...saved, message };
+      if (!auction.paused) run(auction.mode === 'blind' ? 60 : C.timer);
+      await message.edit(view());
+      console.log(`Auction bahal: ${auction.player}`);
+    } catch (e) { console.error('Recovery fail:', e); }
+  });
   client.on('interactionCreate', (i) => {
-    if (i.isButton() || i.isChatInputCommand()) handle(i).catch(console.error);
+    if (i.isButton() || i.isChatInputCommand() || i.isModalSubmit()) handle(i).catch(console.error);
   });
   await new REST().setToken(DISCORD_TOKEN)
     .put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
