@@ -2,7 +2,16 @@
   "name": "psl-auction-bot",
   "version": "1.0.0",
   "main": "index.js",
-  "scripts": { "start": "node --env-file=.env index.js" },
-  "engines": { "node": ">=20.6" },
-  "dependencies": { "discord.js": "^14.19.0", "mongodb": "^6.10.0" }
+  "scripts": {
+    "start": "node --env-file=.env index.js"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "dependencies": {
+    "@fontsource/poppins": "^5.1.0",
+    "@napi-rs/canvas": "^0.1.65",
+    "discord.js": "^14.19.0",
+    "mongodb": "^6.10.0"
+  }
 }
