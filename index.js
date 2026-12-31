@@ -3,6 +3,9 @@ const {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits, EmbedBuilder,
 } = require('discord.js');
 const { MongoClient } = require('mongodb');
+const { AttachmentBuilder } = require('discord.js');
+const { createCanvas, GlobalFonts } = require('@napi-rs/canvas');
+GlobalFonts.registerFromPath(require.resolve('@fontsource/poppins/files/poppins-latin-700-normal.woff2'), 'Poppins');
 const C = require('./config');
 const PLAYERS = require('./players.json');
 const { DISCORD_TOKEN, CLIENT_ID, GUILD_ID, MONGODB_URI, PORT } = process.env;
@@ -23,7 +26,10 @@ const card = (title, text, color = GREEN) =>
     .setAuthor({ name: C.name, iconURL: client?.user?.displayAvatarURL() }).setTimestamp();
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const players = () => [...PLAYERS, ...(data.players ?? [])];
-const info = (name) => players().find((p) => same(p.name, name)) ?? { name, role: 'Player' };
+const info = (name) => {
+  const p = players().find((x) => same(x.name, name)) ?? { name, role: 'Player' };
+  return { ...p, image: data.images?.[name.toLowerCase()] ?? p.image };
+};
 
 const fresh = () => ({
   teams: Object.fromEntries(C.teams.map((t) => [t, { owner: null, purse: C.purse, squad: [] }])),
@@ -95,7 +101,7 @@ const minBid = () => (auction.team ? auction.bid + C.increment(auction.bid) : au
 const jumpBid = () => minBid() + 2 * C.increment(minBid());
 
 const button = (id, label, look) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(look);
-const view = () => {
+const baseView = () => {
   const a = auction, p = info(a.player);
   if (a.mode !== 'open') {
     const dutch = a.mode === 'dutch';
@@ -125,8 +131,58 @@ const view = () => {
     btn(`jump:${a.id}`, `Jump ${money(jumpBid())}`, '🚀', ButtonStyle.Danger).setDisabled(a.paused),
     btn('mine', 'My Squad', '📋', ButtonStyle.Primary),
     btn('board', 'Status', '🏆', ButtonStyle.Secondary),
+    btn('info', 'Details', 'ℹ️', ButtonStyle.Secondary),
   );
   return { embeds: [embed], components: [row] };
+};
+
+// apna banaya hua player banner (jab photo link na ho)
+function banner(a) {
+  const p = info(a.player);
+  const hex = '#' + (a.team ? style(a.team)[0] : 0xd4af37).toString(16).padStart(6, '0');
+  const c = createCanvas(900, 340), x = c.getContext('2d');
+  const bg = x.createLinearGradient(0, 0, 900, 340);
+  bg.addColorStop(0, '#0b1020');
+  bg.addColorStop(1, '#1f2947');
+  x.fillStyle = bg;
+  x.fillRect(0, 0, 900, 340);
+  x.fillStyle = x.strokeStyle = hex;
+  x.fillRect(0, 0, 900, 10);
+  x.lineWidth = 8;
+  x.beginPath();
+  x.arc(160, 175, 105, 0, Math.PI * 2);
+  x.stroke();
+  const text = (t, px, py, size, color, max = 560) => {
+    x.font = `${size}px Poppins`;
+    x.fillStyle = color;
+    x.fillText(t, px, py, max);
+  };
+  x.textAlign = 'center';
+  text(a.player.split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase(), 160, 203, 80, '#ffffff', 170);
+  x.textAlign = 'left';
+  text(`${setName(a.base).split(' ')[1].toUpperCase()} SET`, 310, 85, 26, hex);
+  text(a.player.toUpperCase(), 310, 150, 52, '#ffffff');
+  text(`${p.role}  |  ${p.overseas ? 'Overseas' : 'Local'}`, 310, 200, 28, '#aab4d4');
+  text(a.team ? 'CURRENT BID' : 'BASE PRICE', 310, 250, 22, '#aab4d4');
+  text(money(a.bid), 310, 300, 48, hex);
+  if (a.team) text(a.team, 580, 298, 28, '#ffffff', 290);
+  return c.toBuffer('image/png');
+}
+
+const view = () => {
+  const m = baseView();
+  const a = auction;
+  if (!info(a.player).image) {
+    // blind auction mein koi bid ya team banner par nahi aati
+    m.embeds[0].setImage('attachment://card.png');
+    m.files = [new AttachmentBuilder(banner(a), { name: 'card.png' })];
+    m.attachments = [];
+  }
+  m.components.push(new ActionRowBuilder().addComponents(
+    button('adm:pause', a.paused ? '▶️ Resume' : '⏸️ Pause', ButtonStyle.Secondary),
+    button('adm:hammer', '🔨 Hammer (Admin)', ButtonStyle.Secondary),
+  ));
+  return m;
 };
 
 const stop = (a) => { clearTimeout(a.timeout); clearTimeout(a.warn); };
@@ -201,7 +257,7 @@ const str = (name) => (o) => o.setName(name).setDescription(name).setRequired(tr
 const crore = (o) => o.setName('crore').setDescription('Price (Cr)').setRequired(true).setMinValue(0.1);
 const team = (o) => str('team')(o).addChoices(...C.teams.map((t) => ({ name: t, value: t })));
 const cmd = (name, description) => new Slash().setName(name).setDescription(description);
-const ADMIN = ['dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
+const ADMIN = ['setimage', 'dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
 const commands = [
   cmd('addplayer', 'Naya player list mein daalo').addStringOption(str('player')).addStringOption(str('role'))
     .addNumberOption(crore)
@@ -215,6 +271,7 @@ const commands = [
     .addNumberOption((o) => o.setName('min').setDescription('Sab se kam price (Cr)').setRequired(true).setMinValue(0.1)),
   cmd('blind', 'Secret bid auction').addStringOption(str('player')).addNumberOption(crore),
   cmd('top', 'Sab se mehnge players'),
+  cmd('setimage', 'Player ki photo lagao').addStringOption(str('player')).addStringOption(str('link')),
   cmd('setup', 'Channels aur rules banao'),
   cmd('setowner', 'Team owner set karo').addStringOption(team).addUserOption(str('user')),
   cmd('next', 'List ka agla player'),
@@ -257,6 +314,34 @@ async function handle(i) {
 
   if (i.isButton()) {
     if (i.customId === 'board') return i.reply({ embeds: [board()], flags: MessageFlags.Ephemeral });
+    if (i.customId === 'info') {
+      if (!auction) return deny('Koi auction nahi chal raha.');
+      const p = info(auction.player);
+      const mine = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
+      const lines = [`Role: **${p.role}**`, `Type: **${p.overseas ? 'Overseas' : 'Local'}**`,
+        `Set: **${setName(auction.base)}**`, `Base: **${money(auction.base)}**`];
+      if (mine) lines.push('', `${style(mine[0])[1]} **${mine[0]}**`, `Max bid: **${money(mine[1].purse)}**`,
+        `Khali slots: **${C.maxSquad - mine[1].squad.length}**`);
+      return i.reply({ flags: MessageFlags.Ephemeral, embeds: [card(`ℹ️ ${auction.player}`, lines.join('\n'))] });
+    }
+    if (i.customId.startsWith('adm:')) {
+      if (!i.memberPermissions.has(PermissionFlagsBits.Administrator)) return deny('Sirf admin.');
+      if (!auction) return deny('Yeh auction khatam ho chuka hai.');
+      if (i.customId === 'adm:hammer') {
+        await i.deferUpdate();
+        return finish();
+      }
+      if (auction.paused) {
+        auction.paused = false;
+        run(auction.left);
+      } else {
+        stop(auction);
+        auction.left = Math.max(5, auction.ends - Math.floor(Date.now() / 1000));
+        auction.paused = true;
+        save();
+      }
+      return i.update(view());
+    }
     if (i.customId === 'mine') {
       const mine = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
       if (!mine) return deny('Aap kisi team ke owner nahi ho.');
@@ -337,6 +422,14 @@ async function handle(i) {
     stopAuto();
     auction = create(i.id, info(player).name, price);
     return launch(i, { mode: c, floor, step: Math.ceil((price - floor) / 10) });
+  }
+  if (c === 'setimage') {
+    const link = i.options.getString('link').trim();
+    if (!link.startsWith('https://')) return deny('Link https:// se shuru hona chahiye.');
+    if (!players().some((p) => same(p.name, player))) return deny('Yeh player list mein nahi.');
+    (data.images ??= {})[player.toLowerCase()] = link;
+    save();
+    return deny('🖼️ Photo save ho gayi.');
   }
   if (c === 'help') return show('❓ Help', HELP);
   if (c === 'status') return i.reply({ embeds: [board()] });
