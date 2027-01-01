@@ -1,6 +1,6 @@
 // Sari raqam LAKH mein: 100 = 1 Cr
 module.exports = {
-  name: 'PAK PREMIER AUCTION',
+  name: 'SHAHEENS AUCTION',
   purse: 5000,       // 50 Cr har team
   maxSquad: 20,
   maxOverseas: 6,
