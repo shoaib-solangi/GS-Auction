@@ -1,6 +1,6 @@
 // Sari raqam LAKH mein: 100 = 1 Cr
 module.exports = {
-  name: 'PAK PREMIER AUCTION',
+  name: 'SHAHEENS AUCTION',
   purse: 5050,       // 50.5 Cr har team
   admins: [],        // 3 admins ki Discord user IDs; khali = Administrator permission
   maxSquad: 20,
