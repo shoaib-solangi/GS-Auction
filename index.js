@@ -284,17 +284,20 @@ async function finish() {
     result = card('❌ Unsold', `**${a.player}** par koi bid nahi aayi.`, RED);
     log(`UNSOLD: ${a.player}`);
   }
-  await a.message?.edit({ components: [] });
-  await a.message?.channel.send({ embeds: [result] });
+  try {
+    await a.message?.edit({ components: [] });
+    await a.message?.channel.send({ embeds: [result] });
+  } catch (e) { console.error('Result bhejne mein masla:', e); }
   if (auto) auto.timer = setTimeout(() => autoNext().catch(console.error), GAP * 1000);
 }
 
 async function launch(i, extra = {}) {
   Object.assign(auction, extra);
   run(auction.mode === 'blind' ? 60 : C.timer);
-  const res = await i.reply({ ...view(), withResponse: true });
+  await i.deferReply();
+  const message = await i.editReply(view());
   if (auction?.id === i.id) {
-    auction.message = res.resource.message;
+    auction.message = message;
     save();
   }
 }
@@ -352,11 +355,12 @@ const GUIDE = [
 const RULES = `• Budget: ${money(C.purse)} har team\n• Squad: max ${C.maxSquad}, overseas max ${C.maxOverseas}\n• Har bid par timer ${C.timer}s\n• Sirf team owner bid laga sakta hai`;
 
 function board() {
-  return card('🏆  AUCTION STATUS', 'Sab teams ka live hisaab').addFields(C.teams.map((n) => {
+  const bar = (left) => { const k = Math.max(0, Math.min(10, Math.round((left / C.purse) * 10))); return '▰'.repeat(k) + '▱'.repeat(10 - k); };
+  const rows = [...C.teams].sort((x, y) => data.teams[y].purse - data.teams[x].purse).map((n) => {
     const t = data.teams[n];
-    return { name: `${style(n)[1]} ${n}`, inline: true,
-      value: `💰 **${money(t.purse)}**\n👥 ${t.squad.length}/${C.maxSquad} • ✈️ ${t.squad.filter((p) => p.overseas).length} • 🌱 ${t.squad.filter((p) => p.u23).length}` };
-  }));
+    return `${style(n)[1]} **${n}**\n\`${bar(t.purse)}\` **${money(t.purse)}**\n-# 👥 ${t.squad.length}/${C.maxSquad}  •  ✈️ ${t.squad.filter((p) => p.overseas).length}/${C.maxOverseas}  •  💸 ${money(t.squad.reduce((sum, p) => sum + p.price, 0))} kharch`;
+  });
+  return card('🏆  TEAM STATUS', rows.join('\n\n'), 0xd4af37);
 }
 
 async function handle(i) {
@@ -430,7 +434,8 @@ async function handle(i) {
         auction.paused = true;
         save();
       }
-      return i.update(view());
+      await i.deferUpdate();
+      return i.editReply(view());
     }
     if (i.customId.startsWith('cbid:')) {
       if (!auction || i.customId !== `cbid:${auction.id}` || auction.paused) return deny('Abhi bid nahi ho sakti.');
@@ -453,7 +458,8 @@ async function handle(i) {
         return finish();
       }
       save();
-      return i.update(view());
+      await i.deferUpdate();
+      return i.editReply(view());
     }
     if (i.customId === 'mine') {
       const mine = Object.entries(data.teams).find(([, t]) => t.owner === i.user.id);
@@ -484,7 +490,8 @@ async function handle(i) {
     const why = blocked(t, auction.player, amount);
     if (why) return deny(why);
     place(name, amount);
-    return i.update(view());
+    await i.deferUpdate();
+      return i.editReply(view());
   }
 
   const c = i.commandName;
@@ -687,6 +694,15 @@ async function main() {
   data = (await store.findOne({ _id: GUILD_ID })) ?? fresh();
   if (PORT) require('http').createServer((q, res) => res.end('OK')).listen(PORT);
   client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  client.on('error', (e) => console.error('Discord error:', e));
+  process.on('unhandledRejection', (e) => console.error('Unhandled:', e));
+  // watchdog: timer kisi wajah se reh jaye to auction atka na rahe
+  setInterval(() => {
+    if (auction && !auction.paused && auction.mode !== 'dutch' && Date.now() / 1000 > auction.ends + 8) {
+      stop(auction);
+      finish().catch(console.error);
+    }
+  }, 5000);
   client.once('clientReady', async () => {
     console.log(`Online: ${client.user.tag}`);
     const saved = data.active;
