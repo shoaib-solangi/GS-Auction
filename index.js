@@ -46,6 +46,7 @@ let data = fresh();
 let store = null;
 let queue = Promise.resolve();
 const save = () => {
+  scheduleBoards();
   if (!store) return;
   let active = null;
   if (auction) {
@@ -56,6 +57,34 @@ const save = () => {
   queue = queue.then(() => store.replaceOne({ _id: GUILD_ID }, snapshot, { upsert: true }))
     .catch((e) => console.error('MongoDB save fail:', e));
 };
+// #teams aur #squad ke messages khud update hote hain
+let boardTimer = null;
+const shown = {};
+function scheduleBoards() {
+  if (!client || !data.boards) return;
+  clearTimeout(boardTimer);
+  boardTimer = setTimeout(() => refreshBoards().catch(console.error), 2000);
+}
+const squadCard = (n) => {
+  const t = data.teams[n];
+  const list = t.squad.map((p, k) => `\`${k + 1}.\` ${p.name}${p.overseas ? ' ✈️' : ''} — **${money(p.price)}**`);
+  const e = card(`${style(n)[1]} ${n}`, `👤 ${t.owner ? `<@${t.owner}>` : 'Owner nahi'}\n💰 **${money(t.purse)}** • 👥 ${t.squad.length}/${C.maxSquad}\n\n${list.join('\n') || '*Squad khali hai*'}`, style(n)[0]);
+  if (data.logos?.[n]) e.setThumbnail(data.logos[n]);
+  return e;
+};
+async function refreshBoards() {
+  const edit = async (ref, key, embed) => {
+    const { timestamp, ...body } = embed.data;
+    const json = JSON.stringify(body);
+    if (!ref || shown[key] === json) return;
+    const channel = await client.channels.fetch(ref.channel);
+    await channel.messages.edit(ref.message, { embeds: [embed] });
+    shown[key] = json;
+  };
+  await edit(data.boards.teams, 'teams', board()).catch(console.error);
+  for (const n of C.teams) await edit(data.boards.squad?.[n], n, squadCard(n)).catch(console.error);
+}
+
 const log = (text) => {
   data.history.push(`<t:${Math.floor(Date.now() / 1000)}:t> ${text}`);
   data.history = data.history.slice(-100);
@@ -178,7 +207,7 @@ function banner(a) {
 }
 
 const logo = (t) => data.logos?.[t];
-const noLogo = () => C.teams.filter((t) => !logo(t));
+const noLogo = () => (data.testMode ? [] : C.teams.filter((t) => !logo(t)));
 
 const view = () => {
   const m = baseView();
@@ -279,7 +308,7 @@ const str = (name) => (o) => o.setName(name).setDescription(name).setRequired(tr
 const crore = (o) => o.setName('crore').setDescription('Price (Cr)').setRequired(true).setMinValue(0.1);
 const team = (o) => str('team')(o).addChoices(...C.teams.map((t) => ({ name: t, value: t })));
 const cmd = (name, description) => new Slash().setName(name).setDescription(description);
-const ADMIN = ['reset', 'setbudget', 'removeowner', 'setlogo', 'setcategory', 'setimage', 'dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
+const ADMIN = ['testmode', 'reset', 'setbudget', 'removeowner', 'setlogo', 'setcategory', 'setimage', 'dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
 const commands = [
   cmd('addplayer', 'Naya player list mein daalo').addStringOption(str('player')).addStringOption(str('role'))
     .addNumberOption(crore)
@@ -294,6 +323,7 @@ const commands = [
   cmd('blind', 'Secret bid auction').addStringOption(str('player')).addNumberOption(crore),
   cmd('top', 'Sab se mehnge players'),
   cmd('setimage', 'Player ki photo lagao').addStringOption(str('player')).addStringOption(str('link')),
+  cmd('testmode', 'Testing ke liye logo check band').addBooleanOption((o) => o.setName('on').setDescription('True = testing').setRequired(true)),
   cmd('setup', 'Channels aur rules banao'),
   cmd('setowner', 'Team owner set karo').addStringOption(team).addUserOption(str('user')),
   cmd('next', 'List ka agla player'),
@@ -315,6 +345,10 @@ const commands = [
 ].map((c) => c.toJSON());
 
 const HELP = commands.map((c) => `\`/${c.name}\` ${c.description}${ADMIN.includes(c.name) ? ' (admin)' : ''}`).join('\n');
+const GUIDE = [
+  '**Admin**', '1. `/setup` channels banao', '2. `/setowner` har team ka owner', '3. `/setlogo` logos (testing mein `/testmode on:True`)',
+  '4. `/next` auction shuru', '', '**Team Owner**', '🔨 Bid • 🚀 Jump • ✏️ Custom Bid • ⏭️ Skip', '📋 My Squad • 🏆 Status • ℹ️ Details',
+].join('\n');
 const RULES = `• Budget: ${money(C.purse)} har team\n• Squad: max ${C.maxSquad}, overseas max ${C.maxOverseas}\n• Har bid par timer ${C.timer}s\n• Sirf team owner bid laga sakta hai`;
 
 function board() {
@@ -557,13 +591,26 @@ async function handle(i) {
   if (c === 'setup') {
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     const all = await i.guild.channels.fetch();
-    for (const name of ['auction', 'teams', 'squad', 'history', 'rules', 'help']) {
-      if (all.some((ch) => ch?.name === name)) continue;
-      const ch = await i.guild.channels.create({ name, type: ChannelType.GuildText });
-      if (name === 'rules') await ch.send({ embeds: [card('📘 Rules', RULES)] });
-      if (name === 'help') await ch.send({ embeds: [card('❓ Help', HELP)] });
-    }
-    return i.editReply('✅ Channels tayyar hain.');
+    const category = all.find((ch) => ch?.type === ChannelType.GuildCategory && ch.name === C.name)
+      ?? await i.guild.channels.create({ name: C.name, type: ChannelType.GuildCategory });
+    const channel = async (name) => all.find((ch) => ch?.name === name && ch.type === ChannelType.GuildText)
+      ?? i.guild.channels.create({ name, type: ChannelType.GuildText, parent: category.id });
+    const post = async (ch, embed) => ({ channel: ch.id, message: (await ch.send({ embeds: [embed] })).id });
+    await channel('auction');
+    await channel('history');
+    await post(await channel('help'), card('❓ How to Play', GUIDE));
+    await post(await channel('help'), card('📖 All Commands', HELP));
+    await post(await channel('rules'), card('📘 Rules', RULES));
+    data.boards = { teams: await post(await channel('teams'), board()), squad: {} };
+    const squad = await channel('squad');
+    for (const n of C.teams) data.boards.squad[n] = await post(squad, squadCard(n));
+    save();
+    return i.editReply('✅ Channels aur live boards tayyar hain.');
+  }
+  if (c === 'testmode') {
+    data.testMode = i.options.getBoolean('on');
+    save();
+    return show('🧪 Test Mode', data.testMode ? 'ON: logos ke baghair auction chalega.' : 'OFF: sab team logos lazmi.', YELLOW);
   }
   if (c === 'setowner') {
     const user = i.options.getUser('user');
