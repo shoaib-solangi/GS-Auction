@@ -53,7 +53,7 @@ const save = () => {
     const { timeout, warn, message, ...rest } = auction;
     active = { ...rest, channelId: message?.channelId, messageId: message?.id };
   }
-  const snapshot = structuredClone({ ...data, active, autoChannel: auto?.channel?.id ?? null });
+  const snapshot = structuredClone({ ...data, active, autoChannel: auto?.channel?.id ?? null, autoCategory: auto?.category ?? null });
   queue = queue.then(() => store.replaceOne({ _id: GUILD_ID }, snapshot, { upsert: true }))
     .catch((e) => console.error('MongoDB save fail:', e));
 };
@@ -114,8 +114,9 @@ const add = (team, player, price) => {
 let auction = null;
 let auto = null; // { channel, timer } jab auto mode on ho
 const GAP = 8; // auto mode mein do players ke beech seconds
-const nextPlayer = () => players().filter((x) => !find(x.name) && !data.unsold.includes(x.name))
-  .map((x) => info(x.name)).sort((a, b) => b.base - a.base)[0];
+const nextPlayer = (set = auto?.category) => players().filter((x) => !find(x.name) && !data.unsold.includes(x.name))
+  .map((x) => info(x.name)).filter((p) => !set || p.category === set)
+  .sort((a, b) => b.base - a.base)[0];
 const create = (id, player, base) => ({ id, player, base, bid: base, team: null, paused: false, feed: [], mode: 'open', bids: {} });
 const stopAuto = () => { clearTimeout(auto?.timer); auto = null; save(); };
 
@@ -125,7 +126,7 @@ async function autoNext() {
   if (!p) {
     const { channel } = auto;
     stopAuto();
-    return channel.send({ embeds: [card('🏁 Round Complete', 'List khatam. Unsold players ke liye `/unsoldround`.'), board()] });
+    return channel.send({ embeds: [card('🏁 Set Complete', 'Is set ke players khatam. Agla set: `/next category:` chuno. Unsold ke liye `/unsoldround`.'), board()] });
   }
   auction = create(String(Date.now()), p.name, p.base);
   run();
@@ -174,37 +175,50 @@ const baseView = () => {
 };
 
 // apna banaya hua player banner (jab photo link na ho)
-function banner(a) {
+function banner(a, stamp) {
   const p = info(a.player);
-  const hex = '#' + (a.team ? style(a.team)[0] : 0xd4af37).toString(16).padStart(6, '0');
-  const c = createCanvas(900, 340), x = c.getContext('2d');
-  const bg = x.createLinearGradient(0, 0, 900, 340);
-  bg.addColorStop(0, '#0b1020');
-  bg.addColorStop(1, '#1f2947');
-  x.fillStyle = bg;
-  x.fillRect(0, 0, 900, 340);
-  x.fillStyle = x.strokeStyle = hex;
-  x.fillRect(0, 0, 900, 10);
-  x.lineWidth = 8;
-  x.beginPath();
-  x.arc(160, 175, 105, 0, Math.PI * 2);
-  x.stroke();
-  const text = (t, px, py, size, color, max = 560) => {
-    x.font = `${size}px Poppins`;
-    x.fillStyle = color;
-    x.fillText(t, px, py, max);
+  const num = a.team ? style(a.team)[0] : 0xd4af37;
+  const hex = '#' + num.toString(16).padStart(6, '0');
+  const W = 1200, H = 520, c = createCanvas(W, H), x = c.getContext('2d');
+  const box = (px, py, w, h, r, fill) => { x.beginPath(); x.roundRect(px, py, w, h, r); x.fillStyle = fill; x.fill(); };
+  const text = (t, px, py, size, color, max = 700, align = 'left') => {
+    x.font = `${size}px Poppins`; x.fillStyle = color; x.textAlign = align; x.fillText(t, px, py, max);
   };
-  x.textAlign = 'center';
-  text(a.player.split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase(), 160, 203, 80, '#ffffff', 170);
-  x.textAlign = 'left';
-  text(`${label(a).split(' ')[1].toUpperCase()} SET`, 310, 85, 26, hex);
-  text(a.player.toUpperCase(), 310, 150, 52, '#ffffff');
-  text(`${p.role}  |  ${p.overseas ? 'Overseas' : 'Local'}`, 310, 200, 28, '#aab4d4');
-  text(a.team ? 'CURRENT BID' : 'BASE PRICE', 310, 250, 22, '#aab4d4');
-  text(money(a.bid), 310, 300, 48, hex);
-  if (a.team) text(a.team, 580, 298, 28, '#ffffff', 290);
+  const bg = x.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#060a17'); bg.addColorStop(1, '#172044');
+  x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  // team colour ki tirchi pattiyan
+  for (const [start, width, alpha] of [[0, 300, '55'], [330, 60, '33'], [420, 20, '22']]) {
+    x.fillStyle = hex + alpha; x.beginPath();
+    x.moveTo(start, 0); x.lineTo(start + width, 0); x.lineTo(start + width - 180, H); x.lineTo(start - 180, H); x.fill();
+  }
+  const glow = x.createRadialGradient(220, 220, 20, 220, 220, 190);
+  glow.addColorStop(0, hex); glow.addColorStop(1, '#0b1020');
+  x.beginPath(); x.arc(220, 220, 150, 0, Math.PI * 2); x.fillStyle = glow; x.fill();
+  x.lineWidth = 10; x.strokeStyle = '#ffffff'; x.stroke();
+  text(a.player.split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase(), 220, 258, 110, '#ffffff', 250, 'center');
+  text(C.name, 450, 58, 24, '#8f9bc4');
+  box(450, 80, 290, 46, 23, hex);
+  text(`${label(a).split(' ')[1].toUpperCase()} SET`, 595, 112, 24, '#060a17', 260, 'center');
+  text(a.player.toUpperCase(), 450, 200, 66, '#ffffff', 710);
+  text(`${p.role.toUpperCase()}   •   ${p.overseas ? 'OVERSEAS' : 'LOCAL'}`, 450, 245, 28, '#aab4d4');
+  box(450, 275, 710, 125, 18, '#ffffff14');
+  text('BASE PRICE', 480, 315, 22, '#aab4d4');
+  text(money(a.base), 480, 370, 40, '#ffffff', 220);
+  text(stamp ? 'FINAL PRICE' : a.team ? 'CURRENT BID' : 'OPENING BID', 760, 315, 22, '#aab4d4');
+  text(money(a.bid), 760, 378, 60, hex, 370);
+  box(0, 430, W, 90, 0, a.team ? hex : '#0d1430');
+  text(a.team ? `${stamp ? 'TEAM' : 'HIGHEST BIDDER'}:  ${a.team.toUpperCase()}` : 'WAITING FOR THE FIRST BID',
+    W / 2, 488, 36, a.team ? '#060a17' : '#8f9bc4', 1100, 'center');
+  if (stamp) {
+    x.save(); x.translate(1040, 100); x.rotate(0.18);
+    x.lineWidth = 7; x.strokeStyle = '#ffd54a'; x.strokeRect(-130, -50, 260, 100);
+    text(stamp, 0, 22, 62, '#ffd54a', 230, 'center');
+    x.restore();
+  }
   return c.toBuffer('image/png');
 }
+const poster = (a, stamp) => new AttachmentBuilder(banner(a, stamp), { name: 'sold.png' });
 
 const logo = (t) => data.logos?.[t];
 const noLogo = () => (data.testMode ? [] : C.teams.filter((t) => !logo(t)));
@@ -269,6 +283,7 @@ async function finish() {
     if (best) [a.team, a.bid] = best;
   }
   let result;
+  const files = [];
   if (a.team && add(data.teams[a.team], a.player, a.bid)) {
     result = card('🔨  SOLD!', `## ${a.player}\n${style(a.team)[1]} **${a.team}**`, style(a.team)[0]).addFields(
       { name: 'Final Price', value: `**${money(a.bid)}**`, inline: true },
@@ -278,6 +293,7 @@ async function finish() {
     result.setFooter({ text: `Transaction ID: PPA-${a.id.slice(-8)}` });
     if (logo(a.team)) result.setThumbnail(logo(a.team));
     if (info(a.player).image) result.setImage(info(a.player).image);
+    else { result.setImage('attachment://sold.png'); files.push(poster(a, 'SOLD')); }
     log(`SOLD: ${a.player} → ${a.team}, ${money(a.bid)}`);
   } else {
     if (!data.unsold.includes(a.player)) data.unsold.push(a.player);
@@ -286,7 +302,7 @@ async function finish() {
   }
   try {
     await a.message?.edit({ components: [] });
-    await a.message?.channel.send({ embeds: [result] });
+    await a.message?.channel.send({ embeds: [result], files });
   } catch (e) { console.error('Result bhejne mein masla:', e); }
   if (auto) auto.timer = setTimeout(() => autoNext().catch(console.error), GAP * 1000);
 }
@@ -329,7 +345,9 @@ const commands = [
   cmd('testmode', 'Testing ke liye logo check band').addBooleanOption((o) => o.setName('on').setDescription('True = testing').setRequired(true)),
   cmd('setup', 'Channels aur rules banao'),
   cmd('setowner', 'Team owner set karo').addStringOption(team).addUserOption(str('user')),
-  cmd('next', 'List ka agla player'),
+  cmd('next', 'Agla player (category chuno to sirf wahi set)')
+    .addStringOption((o) => o.setName('category').setDescription('Set')
+      .addChoices(...['All', ...Object.keys(CAT)].map((k) => ({ name: k, value: k })))),
   cmd('auction', 'List se koi bhi player lagao')
     .addStringOption((o) => str('player')(o).setAutocomplete(true))
     .addNumberOption((o) => crore(o).setRequired(false)),
@@ -629,12 +647,20 @@ async function handle(i) {
   if (['next', 'auction', 'start', 'dutch', 'blind'].includes(c) && noLogo().length) {
     return deny(`Pehle /setlogo se in teams ke logo lagao: ${noLogo().join(', ')}`);
   }
+  const chosen = c === 'next' ? i.options.getString('category') : null;
+  const set = chosen === 'All' ? null : chosen ?? auto?.category ?? null;
+  // auction chal raha ho to sirf set badlo, agla player us set se aayega
+  if (chosen && auction) {
+    auto = { channel: i.channel, category: set };
+    save();
+    return show('🔁 Set Changed', `Is player ke baad **${chosen}** players aayenge.`);
+  }
   if (c === 'next' || c === 'auction') {
     if (auction) return deny('Ek auction pehle se chal raha hai.');
     if (c === 'next') {
-      const p = nextPlayer();
-      if (!p) return deny('List khatam. /unsoldround ya /addplayer use karo.');
-      auto = { channel: i.channel }; // is ke baad agla player khud aayega
+      const p = nextPlayer(set);
+      if (!p) return deny(`${set ?? 'List'} mein koi player baqi nahi. Dusri category chuno ya /unsoldround.`);
+      auto = { channel: i.channel, category: set }; // is ke baad agla player khud aayega
       return open(i, p.name, p.base);
     }
     if (find(player)) return deny('Player pehle hi kisi squad mein hai.');
@@ -649,7 +675,11 @@ async function handle(i) {
     if (why) return deny(why);
     add(data.teams[teamName], info(player).name, price);
     log(`SIGNED: ${player} → ${teamName}, ${money(price)}`);
-    return show('✍️ Direct Signing', `**${player}** ko **${teamName}** ne ${money(price)} mein sign kiya.`);
+    const deal = { player: info(player).name, team: teamName, bid: price, base: info(player).base ?? price };
+    const signed = card('✍️  DIRECT SIGNING', `## ${deal.player}\n${style(teamName)[1]} **${teamName}** ne **${money(price)}** mein sign kiya`, style(teamName)[0])
+      .setImage('attachment://sold.png');
+    await i.deferReply();
+    return i.editReply({ embeds: [signed], files: [poster(deal, 'SIGNED')] });
   }
   if (c === 'release') {
     const entry = find(player);
@@ -708,7 +738,7 @@ async function main() {
     const saved = data.active;
     if (data.autoChannel) {
       const channel = await client.channels.fetch(data.autoChannel).catch(() => null);
-      if (channel) auto = { channel };
+      if (channel) auto = { channel, category: data.autoCategory };
       if (auto && !saved?.messageId) return autoNext().catch(console.error);
     }
     if (!saved?.messageId || auction) return;
