@@ -26,17 +26,29 @@ const card = (title, text, color = GREEN) =>
     .setAuthor({ name: C.name, iconURL: client?.user?.displayAvatarURL() }).setTimestamp();
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const players = () => [...PLAYERS, ...(data.players ?? [])];
-const CAT = { Platinum: [420, '💎'], Diamond: [220, '🔷'], Gold: [110, '🥇'], Silver: [60, '🥈'], Emerging: [60, '🌱'] };
-const byBase = (b) => (b >= 420 ? 'Platinum' : b >= 220 ? 'Diamond' : b >= 110 ? 'Gold' : 'Silver');
+const CAT = { 'Category 1': [420, '💎'], 'Category 2': [210, '🔷'], 'Category 3': [110, '🥇'], 'Category 4': [60, '🥈'] };
+const COMEBACK = { 420: 210, 210: 110, 110: 60, 60: 30 };
+const ROLES = ['batter', 'wicketkeeper', 'spin all-rounder', 'fast all-rounder', 'spin bowler', 'fast bowler'];
+const roleRank = (p) => { const k = ROLES.indexOf(p.role.toLowerCase()); return k < 0 ? ROLES.length : k; };
+const groupRank = (p) => (p.capped === false ? 2 : 0) + (p.overseas ? 1 : 0);
+const uncappedLocal = (p) => !p.overseas && p.capped === false;
+const byBase = (b) => (b >= 420 ? 'Category 1' : b >= 210 ? 'Category 2' : b >= 110 ? 'Category 3' : 'Category 4');
 const info = (name) => {
   const p = players().find((x) => same(x.name, name)) ?? { name, role: 'Player' };
   const key = name.toLowerCase();
-  const category = data.categories?.[key] ?? p.category ?? (p.base ? byBase(p.base) : null);
+  const set = data.categories?.[key] ?? p.category;
+  const category = uncappedLocal(p) ? 'Category 4' : CAT[set] ? set : (p.base ? byBase(p.base) : null);
   let base = category ? CAT[category][0] : p.base;
-  if (base && data.half?.includes(p.name)) base = Math.round(base / 2);
+  if (base && data.half?.includes(p.name)) base = COMEBACK[base] ?? Math.round(base / 2);
   return { ...p, category, base, image: data.images?.[key] ?? p.image };
 };
 const label = (a) => { const c = info(a.player).category ?? byBase(a.base); return `${CAT[c][1]} ${c}`; };
+const pos = (n) => { const k = data.order?.indexOf(n) ?? -1; return k < 0 ? 1e6 : k; };
+const locked = (n) => !!data.locked?.some((x) => same(x, n));
+const queueList = () => players()
+  .filter((x) => !find(x.name) && !locked(x.name) && !data.unsold.includes(x.name) && (!data.comeback || data.half.includes(x.name)))
+  .map((x) => info(x.name))
+  .sort((a, b) => pos(a.name) - pos(b.name) || (data.comeback ? 0 : b.base - a.base || roleRank(a) - roleRank(b) || groupRank(a) - groupRank(b)));
 
 const fresh = () => ({
   teams: Object.fromEntries(C.teams.map((t) => [t, { owner: null, purse: C.purse, squad: [] }])),
@@ -114,9 +126,7 @@ const add = (team, player, price) => {
 let auction = null;
 let auto = null; // { channel, timer } jab auto mode on ho
 const GAP = 8; // auto mode mein do players ke beech seconds
-const nextPlayer = (set = auto?.category) => players().filter((x) => !find(x.name) && !data.unsold.includes(x.name))
-  .map((x) => info(x.name)).filter((p) => !set || p.category === set)
-  .sort((a, b) => b.base - a.base)[0];
+const nextPlayer = (set = auto?.category) => queueList().find((p) => !set || p.category === set);
 const create = (id, player, base) => ({ id, player, base, bid: base, team: null, paused: false, feed: [], mode: 'open', bids: {} });
 const stopAuto = () => { clearTimeout(auto?.timer); auto = null; save(); };
 
@@ -199,7 +209,7 @@ function banner(a, stamp) {
   text(a.player.split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase(), 220, 258, 110, '#ffffff', 250, 'center');
   text(C.name, 450, 58, 24, '#8f9bc4');
   box(450, 80, 290, 46, 23, hex);
-  text(`${label(a).split(' ')[1].toUpperCase()} SET`, 595, 112, 24, '#060a17', 260, 'center');
+  text(`${label(a).split(' ').slice(1).join(' ').toUpperCase()} SET`, 595, 112, 24, '#060a17', 260, 'center');
   text(a.player.toUpperCase(), 450, 200, 66, '#ffffff', 710);
   text(`${p.role.toUpperCase()}   •   ${p.overseas ? 'OVERSEAS' : 'LOCAL'}`, 450, 245, 28, '#aab4d4');
   box(450, 275, 710, 125, 18, '#ffffff14');
@@ -250,6 +260,11 @@ function place(name, amount) {
   run();
 }
 
+const isAdmin = (i) => (C.admins?.length ? C.admins.includes(i.user.id) : i.memberPermissions.has(PermissionFlagsBits.Administrator));
+function audit(i, what) {
+  data.audit = [...(data.audit ?? []), `<t:${Math.floor(Date.now() / 1000)}:f> <@${i.user.id}> ${what}`].slice(-200);
+  save();
+}
 const stop = (a) => { clearTimeout(a.timeout); clearTimeout(a.warn); };
 
 function run(seconds = C.timer) {
@@ -296,7 +311,8 @@ async function finish() {
     else { result.setImage('attachment://sold.png'); files.push(poster(a, 'SOLD')); }
     log(`SOLD: ${a.player} → ${a.team}, ${money(a.bid)}`);
   } else {
-    if (!data.unsold.includes(a.player)) data.unsold.push(a.player);
+    if (data.comeback && data.half.includes(a.player)) (data.locked ??= []).push(a.player);
+    else if (!data.unsold.includes(a.player)) data.unsold.push(a.player);
     result = card('❌ Unsold', `**${a.player}** par koi bid nahi aayi.`, RED);
     log(`UNSOLD: ${a.player}`);
   }
@@ -327,7 +343,7 @@ const str = (name) => (o) => o.setName(name).setDescription(name).setRequired(tr
 const crore = (o) => o.setName('crore').setDescription('Price (Cr)').setRequired(true).setMinValue(0.1);
 const team = (o) => str('team')(o).addChoices(...C.teams.map((t) => ({ name: t, value: t })));
 const cmd = (name, description) => new Slash().setName(name).setDescription(description);
-const ADMIN = ['testmode', 'reset', 'setbudget', 'removeowner', 'setlogo', 'setcategory', 'setimage', 'dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
+const ADMIN = ['end', 'move', 'audit', 'testmode', 'reset', 'setbudget', 'removeowner', 'setlogo', 'setcategory', 'setimage', 'dutch', 'blind', 'start', 'stop', 'unsoldround', 'addplayer', 'setup', 'setowner', 'next', 'auction', 'pause', 'resume', 'cancel', 'sign', 'release'];
 const commands = [
   cmd('addplayer', 'Naya player list mein daalo').addStringOption(str('player')).addStringOption(str('role'))
     .addNumberOption(crore)
@@ -343,6 +359,11 @@ const commands = [
   cmd('top', 'Sab se mehnge players'),
   cmd('setimage', 'Player ki photo lagao').addStringOption(str('player')).addStringOption(str('link')),
   cmd('testmode', 'Testing ke liye logo check band').addBooleanOption((o) => o.setName('on').setDescription('True = testing').setRequired(true)),
+  cmd('queue', 'Aane wale players'),
+  cmd('move', 'Player ko queue mein upar neeche karo').addStringOption(str('player'))
+    .addIntegerOption((o) => o.setName('position').setDescription('Nayi jagah').setRequired(true).setMinValue(1)),
+  cmd('audit', 'Admin activity log'),
+  cmd('end', 'Auction hamesha ke liye khatam').addBooleanOption((o) => o.setName('confirm').setDescription('True = pakka').setRequired(true)),
   cmd('setup', 'Channels aur rules banao'),
   cmd('setowner', 'Team owner set karo').addStringOption(team).addUserOption(str('user')),
   cmd('next', 'Agla player (category chuno to sirf wahi set)')
@@ -357,7 +378,7 @@ const commands = [
   cmd('setlogo', 'Team ka logo lagao').addStringOption(team).addStringOption(str('link')),
   cmd('setcategory', 'Player ki category badlo').addStringOption((o) => str('player')(o).setAutocomplete(true))
     .addStringOption((o) => str('category')(o).addChoices(...Object.keys(CAT).map((k) => ({ name: k, value: k })))),
-  cmd('pause', 'Auction roko'), cmd('resume', 'Auction chalao'), cmd('cancel', 'Auction cancel'),
+  cmd('pause', 'Auction roko').addNumberOption((o) => o.setName('hours').setDescription('Itni der baad khud chale').setMinValue(0.01).setMaxValue(72)), cmd('resume', 'Auction chalao'), cmd('cancel', 'Auction cancel'),
   cmd('sign', 'Direct signing').addStringOption(team).addStringOption(str('player')).addNumberOption(crore),
   cmd('release', 'Player release karo (paisa wapas)').addStringOption(str('player')),
   cmd('status', 'Sab teams ka status'),
@@ -430,7 +451,8 @@ async function handle(i) {
       return i.reply({ flags: MessageFlags.Ephemeral, embeds: [card(`ℹ️ ${auction.player}`, lines.join('\n'))] });
     }
     if (i.customId.startsWith('adm:')) {
-      if (!i.memberPermissions.has(PermissionFlagsBits.Administrator)) return deny('Sirf admin.');
+      if (!isAdmin(i)) return deny('Sirf admin.');
+      audit(i, `button ${i.customId} ${auction?.player ?? ''}`);
       if (!auction) return deny('Yeh auction khatam ho chuka hai.');
       if (i.customId === 'adm:skip') {
         // bids cancel, player unsold list mein; auto mode agle player par chala jata hai
@@ -513,7 +535,9 @@ async function handle(i) {
   }
 
   const c = i.commandName;
-  if (ADMIN.includes(c) && !i.memberPermissions.has(PermissionFlagsBits.Administrator)) return deny('Sirf admin.');
+  if (ADMIN.includes(c) && !isAdmin(i)) return deny('Sirf admin.');
+  if (ADMIN.includes(c)) audit(i, `/${c} ${[i.options.getString('team'), i.options.getString('player')].filter(Boolean).join(' ')}`);
+  if (data.ended && ['next', 'auction', 'start', 'dutch', 'blind', 'sign', 'unsoldround'].includes(c)) return deny('Auction khatam ho chuka hai. /reset se naya shuru karo.');
   const teamName = i.options.getString('team');
   const player = i.options.getString('player')?.trim();
   const price = Math.round((i.options.getNumber('crore') ?? 0) * 100);
@@ -533,7 +557,8 @@ async function handle(i) {
     auction = null;
     if (a) stop(a);
     for (const t of Object.values(data.teams)) Object.assign(t, { purse: C.purse, squad: [] });
-    Object.assign(data, { unsold: [], half: [], history: [] });
+    Object.assign(data, { unsold: [], half: [], history: [], locked: [], order: [], comeback: false, ended: false });
+    for (const t of Object.values(data.teams)) t.signings = 0;
     stopAuto(); // save bhi karta hai
     await a?.message?.edit({ components: [] });
     return show('♻️ New Auction', `Sab squads khali, har team ka budget ${money(C.purse)}. Owners aur logos barqarar.`);
@@ -575,7 +600,11 @@ async function handle(i) {
     return show('⏹️ Auto Mode Off', 'Naya player khud nahi aayega.', YELLOW);
   }
   if (c === 'unsoldround') {
+    if (data.comeback) return deny('Comeback round sirf ek dafa hota hai.');
+    if (auction || queueList().length) return deny('Pehle main auction ki list khatam karo (/queue).');
     const n = data.unsold.length;
+    data.comeback = true;
+    data.order = [];
     data.half = [...new Set([...(data.half ?? []), ...data.unsold])];
     data.unsold = [];
     save();
@@ -602,6 +631,31 @@ async function handle(i) {
     (data.images ??= {})[player.toLowerCase()] = link;
     save();
     return deny('🖼️ Photo save ho gayi.');
+  }
+  if (c === 'queue') {
+    const list = queueList().slice(0, 25).map((p, k) => `\`${k + 1}.\` ${p.name} • ${p.category} • ${p.role} • ${money(p.base)}`);
+    return show(data.comeback ? '🔁 Comeback Queue' : '📋 Main Queue', list.join('\n') || 'Queue khali hai.');
+  }
+  if (c === 'move') {
+    const names = queueList().map((p) => p.name);
+    const from = names.findIndex((n) => same(n, player));
+    if (from < 0) return deny('Yeh player queue mein nahi.');
+    const [moved] = names.splice(from, 1);
+    const to = i.options.getInteger('position');
+    names.splice(to - 1, 0, moved);
+    data.order = names;
+    audit(i, `queue: ${moved} ${from + 1} → ${to}`);
+    return show('↕️ Queue Updated', `**${moved}**: ${from + 1} → ${to}`);
+  }
+  if (c === 'audit') return i.reply({ flags: MessageFlags.Ephemeral, embeds: [card('🧾 Admin Log', (data.audit ?? []).slice(-20).join('\n') || 'Khali')] });
+  if (c === 'end') {
+    const short = C.teams.filter((n) => data.teams[n].squad.length !== C.maxSquad);
+    if (auction) return deny('Pehle chalta auction khatam karo.');
+    if (short.length) return deny(`Roster poore nahi (${C.maxSquad}): ${short.join(', ')}`);
+    if (!i.options.getBoolean('confirm')) return deny('confirm: True chuno.');
+    data.ended = true;
+    stopAuto();
+    return i.reply({ embeds: [card('🏁 Auction Ended', 'Sab roster final hain.'), board()] });
   }
   if (c === 'help') return show('❓ Help', HELP);
   if (c === 'status') return i.reply({ embeds: [board()] });
@@ -664,6 +718,7 @@ async function handle(i) {
       return open(i, p.name, p.base);
     }
     if (find(player)) return deny('Player pehle hi kisi squad mein hai.');
+    if (locked(player)) return deny('Comeback mein unsold: player hamesha ke liye locked hai.');
     const p = info(player);
     if (!price && !p.base) return deny('Yeh player list mein nahi, crore bhi likho.');
     return open(i, p.name, price || p.base);
@@ -671,10 +726,19 @@ async function handle(i) {
   if (c === 'sign') {
     if (find(player) || (auction && same(auction.player, player))) return deny('Player available nahi.');
     if (auction?.team === teamName) return deny('Pehle chalta auction khatam hone do.');
-    const why = blocked(data.teams[teamName], player, price);
+    const t = data.teams[teamName];
+    const done = t.signings ?? 0;
+    if (done >= 3) return deny('3 direct signings ho chuki hain.');
+    if (locked(player)) return deny('Yeh player locked hai.');
+    const free = done > 0; // sirf pehli signing purse se kat-ti hai
+    const why = blocked(free ? { ...t, purse: Infinity } : t, player, price);
     if (why) return deny(why);
-    add(data.teams[teamName], info(player).name, price);
-    log(`SIGNED: ${player} → ${teamName}, ${money(price)}`);
+    const { overseas = false } = info(player);
+    if (!free) t.purse -= price;
+    t.squad.push({ name: info(player).name, price, overseas, signed: true, free });
+    t.signings = done + 1;
+    data.unsold = data.unsold.filter((n) => !same(n, player));
+    log(`SIGNED ${done + 1}/3: ${player} → ${teamName}, ${money(price)}${free ? ' (purse se bahar)' : ''}`);
     const deal = { player: info(player).name, team: teamName, bid: price, base: info(player).base ?? price };
     const signed = card('✍️  DIRECT SIGNING', `## ${deal.player}\n${style(teamName)[1]} **${teamName}** ne **${money(price)}** mein sign kiya`, style(teamName)[0])
       .setImage('attachment://sold.png');
@@ -686,7 +750,8 @@ async function handle(i) {
     if (!entry) return deny('Player kisi squad mein nahi.');
     const [name, t] = entry;
     const [p] = t.squad.splice(t.squad.findIndex((x) => same(x.name, player)), 1);
-    t.purse += p.price;
+    if (!p.free) t.purse += p.price;
+    if (p.signed) t.signings -= 1;
     log(`RELEASED: ${p.name} (${name})`);
     return show('🔄 Released to Auction', `**${p.name}** wapas auction pool mein. ${name} ko ${money(p.price)} wapas.`, YELLOW);
   }
@@ -697,6 +762,8 @@ async function handle(i) {
     stop(auction);
     auction.left = Math.max(5, auction.ends - Math.floor(Date.now() / 1000));
     auction.paused = true;
+    const hours = i.options.getNumber('hours');
+    auction.resumeAt = hours ? Date.now() + hours * 3600000 : null;
     save();
     await auction.message?.edit(view());
     return show('⏸️ Auction Paused', 'Admin ne auction rok diya hai.', YELLOW);
@@ -704,6 +771,7 @@ async function handle(i) {
   if (c === 'resume') {
     if (!auction.paused) return deny('Auction paused nahi.');
     auction.paused = false;
+    auction.resumeAt = null;
     run(auction.left);
     await auction.message?.edit(view());
     return show('▶️ Auction Resumed', 'Bidding dobara shuru.');
@@ -728,6 +796,12 @@ async function main() {
   process.on('unhandledRejection', (e) => console.error('Unhandled:', e));
   // watchdog: timer kisi wajah se reh jaye to auction atka na rahe
   setInterval(() => {
+    if (auction?.paused && auction.resumeAt && Date.now() >= auction.resumeAt) {
+      auction.paused = false;
+      auction.resumeAt = null;
+      run(auction.left);
+      auction.message?.edit(view()).catch(console.error);
+    }
     if (auction && !auction.paused && auction.mode !== 'dutch' && Date.now() / 1000 > auction.ends + 8) {
       stop(auction);
       finish().catch(console.error);
